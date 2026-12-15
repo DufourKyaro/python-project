@@ -1,0 +1,143 @@
+import json
+import os
+from datetime import datetime
+import cv2
+import matplotlib.pyplot as plt
+
+
+class BasisLogger:
+
+    def __init__(self, bestandsnaam="bewegingen.json"):
+        self.bestandsnaam = bestandsnaam
+
+    def log_gebeurtenis(self, info):
+        # Wordt overschreven in de afgeleide klasse (polymorfisme)
+        print("Gebeurtenis:", info)
+
+
+class JsonBewegingsLogger(BasisLogger):
+
+    def __init__(self, bestandsnaam="bewegingen.json"):
+        super().__init__(bestandsnaam)
+        self.gebeurtenissen = self.laad_bestand()
+
+    def laad_bestand(self):
+        if not os.path.exists(self.bestandsnaam):
+            return []
+        try:
+            with open(self.bestandsnaam, "r", encoding="utf-8") as bestand:
+                data = json.load(bestand)
+                return data if isinstance(data, list) else []
+        except (json.JSONDecodeError, OSError) as fout:
+            print(f"Kon JSON niet inlezen ({fout}). Start met lege lijst.")
+            return []
+
+    def log_gebeurtenis(self, info):
+        self.gebeurtenissen.append(info)
+        try:
+            with open(self.bestandsnaam, "w", encoding="utf-8") as bestand:
+                json.dump(self.gebeurtenissen, bestand, indent=4, ensure_ascii=False)
+        except OSError as fout:
+            print(f"Kon niet opslaan in JSON: {fout}")
+
+
+def start_camera(logger, gevoeligheid=5000, cooldown=3):
+    cap = cv2.VideoCapture(0)
+    if not cap.isOpened():
+        print("Kon de camera niet openen.")
+        return
+
+    vorige_grijs = None
+    laatste_foto_tijd = None
+    print("Camera actief. Druk op 'q' in het cameravenster om te stoppen.")
+
+    try:
+        while True:
+            gelukt, frame = cap.read()
+            if not gelukt:
+                break
+
+            grijs = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            grijs = cv2.GaussianBlur(grijs, (21, 21), 0)
+
+            if vorige_grijs is None:
+                vorige_grijs = grijs
+                continue
+
+            verschil = cv2.absdiff(vorige_grijs, grijs)
+            _, drempel = cv2.threshold(verschil, 25, 255, cv2.THRESH_BINARY)
+            drempel = cv2.dilate(drempel, None, iterations=2)
+            bewegingswaarde = int(drempel.sum() / 255)
+            vorige_grijs = grijs
+
+            nu = datetime.now()
+            mag_foto = (
+                laatste_foto_tijd is None
+                or (nu - laatste_foto_tijd).total_seconds() >= cooldown
+            )
+
+            if bewegingswaarde > gevoeligheid and mag_foto:
+                foto_naam = f"beweging_{nu.strftime('%Y%m%d_%H%M%S')}.jpg"
+                cv2.imwrite(foto_naam, frame)
+
+                melding = {
+                    "datum": nu.strftime("%Y-%m-%d"),
+                    "tijd": nu.strftime("%H:%M:%S"),
+                    "foto": foto_naam,
+                }
+                logger.log_gebeurtenis(melding)
+                laatste_foto_tijd = nu
+                print(f"Beweging opgeslagen: {melding['datum']} {melding['tijd']} -> {foto_naam}")
+
+            cv2.imshow("Camera (druk op q om te stoppen)", frame)
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                break
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
+
+
+def toon_grafiek(gebeurtenissen):
+    if not gebeurtenissen:
+        print("Nog geen bewegingen om te tonen in een grafiek.")
+        return
+
+    telling_per_dag = {}
+    for item in gebeurtenissen:
+        dag = item.get("datum", "Onbekend")
+        telling_per_dag[dag] = telling_per_dag.get(dag, 0) + 1
+
+    dagen = sorted(telling_per_dag.keys())
+    aantallen = [telling_per_dag[dag] for dag in dagen]
+
+    plt.figure(figsize=(8, 4))
+    plt.bar(dagen, aantallen)
+    plt.title("Bewegingen per dag")
+    plt.xlabel("Datum")
+    plt.ylabel("Aantal bewegingen")
+    plt.xticks(rotation=30)
+    plt.tight_layout()
+    plt.show()
+
+
+def main():
+    logger = JsonBewegingsLogger()
+
+    while True:
+        print("\n1. Start camera")
+        print("2. Toon grafiek")
+        print("3. Stoppen")
+        keuze = input("Keuze: ").strip()
+
+        if keuze == "1":
+            start_camera(logger)
+        elif keuze == "2":
+            toon_grafiek(logger.gebeurtenissen)
+        elif keuze == "3":
+            break
+        else:
+            print("Ongeldige keuze.")
+
+
+if __name__ == "__main__":
+    main()
